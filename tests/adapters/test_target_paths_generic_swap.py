@@ -278,7 +278,7 @@ def _stub_suite(server, monkeypatch):
 
 def test_missing_default_src_adds_warning(server, monkeypatch, root):
     _stub_suite(server, monkeypatch)
-    out = server.quality_execute_comprehensive_suite.fn(project_path=str(root))
+    out = server.quality_execute_comprehensive_suite(project_path=str(root))
 
     assert any("src" in w and "default" in w for w in out["warnings"])
 
@@ -286,14 +286,14 @@ def test_missing_default_src_adds_warning(server, monkeypatch, root):
 def test_existing_default_src_has_no_warning(server, monkeypatch, root):
     (root / "src").mkdir()
     _stub_suite(server, monkeypatch)
-    out = server.quality_execute_comprehensive_suite.fn(project_path=str(root))
+    out = server.quality_execute_comprehensive_suite(project_path=str(root))
 
     assert out["warnings"] == []
 
 
 def test_explicit_target_paths_skip_default_warning(server, monkeypatch, root):
     _stub_suite(server, monkeypatch)
-    out = server.quality_execute_comprehensive_suite.fn(
+    out = server.quality_execute_comprehensive_suite(
         project_path=str(root), target_paths=["lib"]
     )
 

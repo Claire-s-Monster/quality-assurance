@@ -96,7 +96,7 @@ class TestPixiAwareExecutionSummaryAccounting:
             main_server_module, "container", _FakeContainer(fake_pixi_adapter)
         )
 
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             tools=["ruff"], project_path=str(tmp_path)
         )
 
@@ -143,7 +143,7 @@ class TestPixiAwareExecutionSummaryAccounting:
             main_server_module, "container", _FakeContainer(fake_pixi_adapter)
         )
 
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             tools=["ruff", "mypy"], project_path=str(tmp_path)
         )
 
@@ -181,7 +181,7 @@ class TestPixiAwareExecutionSummaryAccounting:
             main_server_module, "container", _FakeContainer(fake_pixi_adapter)
         )
 
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             tools=["ruff"], project_path=str(tmp_path)
         )
 
@@ -209,7 +209,7 @@ class TestPixiAwareExecutionSummaryAccounting:
             main_server_module, "container", _FakeContainer(fake_pixi_adapter)
         )
 
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             tools=["mypy"], project_path=str(tmp_path)
         )
 
@@ -236,7 +236,7 @@ def _run(main_server_module, monkeypatch, tmp_path, run_results, available, tool
     adapter = _FakePixiAdapter(run_results, available_tools=available)
     monkeypatch.setattr(main_server_module, "orchestration_service", object())
     monkeypatch.setattr(main_server_module, "container", _FakeContainer(adapter))
-    return main_server_module.quality_execute_pixi_aware_assessment.fn(
+    return main_server_module.quality_execute_pixi_aware_assessment(
         tools=tools, project_path=str(tmp_path)
     )
 
@@ -308,11 +308,11 @@ class TestPixiAwareGateVerdict:
         assert "bandit" in result["gate_verdict_reason"]
 
     def test_early_error_returns_carry_error_verdict(self, main_server_module):
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             project_path="relative/path"
         )
         assert result["gate_verdict"] == "error"
 
     def test_docstring_points_clients_at_gate_verdict(self, main_server_module):
-        doc = main_server_module.quality_execute_pixi_aware_assessment.fn.__doc__
+        doc = main_server_module.quality_execute_pixi_aware_assessment.__doc__
         assert "gate_verdict" in doc

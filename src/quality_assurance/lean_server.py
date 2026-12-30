@@ -956,7 +956,7 @@ class QualityAssuranceLeanMCP:
         This is the single canonical dispatch implementation. It is called by the
         `execute_tool` meta-tool above (via FastMCP) AND by the HTTP transport
         (`http_server.py`), which cannot reuse the decorated closure directly since
-        `@self.app.tool()` wraps it in a FastMCP FunctionTool. Keeping exactly one
+        the decorated closure belongs to the FastMCP app. Keeping exactly one
         copy of this logic prevents dispatch fixes from landing in a dead copy while
         a copy-pasted twin (and its tests) silently drifts from production behavior.
         """
@@ -972,16 +972,10 @@ class QualityAssuranceLeanMCP:
             from . import server as main_server
 
             # Get the tool from the main server
-            # Note: @app.tool() decorator returns a FunctionTool object, not the function
-            # The FunctionTool object is not callable directly - access the .fn attribute
+            # Note: in fastmcp 3+/4 the @app.tool() decorator returns the plain
+            # function, so the module attribute is directly callable.
             if hasattr(main_server, tool_name):
-                tool_obj = getattr(main_server, tool_name)
-                # FunctionTool stores the original function in .fn attribute
-                if hasattr(tool_obj, "fn"):
-                    result = tool_obj.fn(**parameters)
-                else:
-                    # Fallback for direct function (shouldn't happen with @app.tool)
-                    result = tool_obj(**parameters)
+                result = getattr(main_server, tool_name)(**parameters)
 
                 # A tool that returns an error payload is a FAILED call.
                 # These functions report failure by returning a dict rather than

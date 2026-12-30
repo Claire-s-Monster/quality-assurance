@@ -63,7 +63,7 @@ def _assess(monkeypatch, adapter, tools, code, stdout):
     with patch(
         "adapters.direct_pixi_execution.subprocess.run", side_effect=fake_run
     ) as mock_run:
-        result = server.quality_execute_pixi_aware_assessment.fn(
+        result = server.quality_execute_pixi_aware_assessment(
             tools=tools, project_path="/tmp"
         )
     typecheck_runs = [
@@ -240,7 +240,7 @@ class TestOptimizeEnvironmentMypySuggestion:
         adapter._apply_global_optimizations = Mock(return_value={})
         monkeypatch.setattr(server, "orchestration_service", object())
         monkeypatch.setattr(server, "container", _Container(adapter))
-        return server.quality_optimize_pixi_environment.fn(
+        return server.quality_optimize_pixi_environment(
             working_dir="/tmp/project",
             target_tools=["ruff", "mypy"],
             generate_tasks=False,

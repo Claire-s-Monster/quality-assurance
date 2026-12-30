@@ -5,7 +5,7 @@ Test suite to verify lean server schema alignment with actual function implement
 This test ensures that:
 1. All tools in the lean server registry exist in the main server
 2. Schema properties match function parameter names
-3. FunctionTool objects can be properly invoked via .fn attribute
+3. Tools are registered on the app and the module-level functions are callable
 4. Server.py function calls match adapter signatures
 
 Run with: pixi run python -m pytest tests/test_lean_server_schema_alignment.py -v
@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Dict, Any, Set
 
 import pytest
+
+from tests._fastmcp_tools import _run_sync, list_tool_names
 
 # Add source paths
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
@@ -71,39 +73,42 @@ class TestLeanServerSchemaAlignment:
 
         assert not missing_tools, f"Tools missing from main server: {missing_tools}"
 
-    def test_all_tools_are_function_tools(
+    def test_all_tools_are_registered_with_schema(
         self, lean_server_registry, main_server_module
     ):
-        """Verify all tools are FunctionTool objects with .fn attribute."""
-        from fastmcp.tools.tool import FunctionTool
+        """Verify all tools are registered on the app with a callable fn and schema."""
+        app = main_server_module.app
+        registered = set(list_tool_names(app))
 
-        not_function_tools = []
-        missing_fn_attr = []
-
-        for tool_name in lean_server_registry.keys():
-            if hasattr(main_server_module, tool_name):
-                tool_obj = getattr(main_server_module, tool_name)
-
-                if not isinstance(tool_obj, FunctionTool):
-                    not_function_tools.append(tool_name)
-                elif not hasattr(tool_obj, "fn"):
-                    missing_fn_attr.append(tool_name)
-
-        assert not not_function_tools, f"Not FunctionTool: {not_function_tools}"
-        assert not missing_fn_attr, f"Missing .fn attribute: {missing_fn_attr}"
-
-    def test_all_fn_attributes_are_callable(
-        self, lean_server_registry, main_server_module
-    ):
-        """Verify all .fn attributes are callable."""
+        not_registered = []
         not_callable = []
+        missing_schema = []
 
         for tool_name in lean_server_registry.keys():
             if hasattr(main_server_module, tool_name):
-                tool_obj = getattr(main_server_module, tool_name)
-                if hasattr(tool_obj, "fn"):
-                    if not callable(tool_obj.fn):
-                        not_callable.append(tool_name)
+                if tool_name not in registered:
+                    not_registered.append(tool_name)
+                    continue
+                tool = _run_sync(lambda n=tool_name: app.get_tool(n))
+                if not callable(tool.fn):
+                    not_callable.append(tool_name)
+                if not isinstance(tool.parameters, dict) or not tool.parameters:
+                    missing_schema.append(tool_name)
+
+        assert not not_registered, f"Not registered on app: {not_registered}"
+        assert not not_callable, f"Not callable: {not_callable}"
+        assert not missing_schema, f"Missing parameters schema: {missing_schema}"
+
+    def test_module_tool_attributes_are_callable(
+        self, lean_server_registry, main_server_module
+    ):
+        """Verify the decorated module attributes are plain callables."""
+        not_callable = [
+            tool_name
+            for tool_name in lean_server_registry.keys()
+            if hasattr(main_server_module, tool_name)
+            and not callable(getattr(main_server_module, tool_name))
+        ]
 
         assert not not_callable, f"Not callable: {not_callable}"
 
@@ -117,15 +122,13 @@ class TestLeanServerSchemaAlignment:
             if not hasattr(main_server_module, tool_name):
                 continue
 
-            tool_obj = getattr(main_server_module, tool_name)
-            if not hasattr(tool_obj, "fn"):
-                continue
+            tool_fn = getattr(main_server_module, tool_name)
 
             # Get schema properties
             schema_props = self._get_schema_properties(tool_info.get("schema", {}))
 
             # Get function parameters
-            func_params = self._get_function_parameters(tool_obj.fn)
+            func_params = self._get_function_parameters(tool_fn)
 
             # Find mismatches
             in_schema_not_func = schema_props - func_params
@@ -167,17 +170,9 @@ class TestLeanServerSchemaAlignment:
                 invocation_errors.append(f"{tool_name}: Not found in server")
                 continue
 
-            tool_obj = getattr(main_server_module, tool_name)
-
-            # Test the invocation pattern used in lean_server.py
-            try:
-                if hasattr(tool_obj, "fn"):
-                    # This is the correct pattern - should not raise
-                    assert callable(tool_obj.fn)
-                else:
-                    invocation_errors.append(f"{tool_name}: No .fn attribute")
-            except Exception as e:
-                invocation_errors.append(f"{tool_name}: {e}")
+            # The invocation pattern used in lean_server.py: call the plain function
+            if not callable(getattr(main_server_module, tool_name)):
+                invocation_errors.append(f"{tool_name}: Not callable")
 
         assert not invocation_errors, "Invocation errors:\n" + "\n".join(
             invocation_errors
@@ -210,15 +205,15 @@ class TestSchemaAlignmentReport:
                 all_passed = False
                 continue
 
-            tool_obj = getattr(main_server, tool_name)
+            tool_fn = getattr(main_server, tool_name)
 
-            if not hasattr(tool_obj, "fn"):
+            if not callable(tool_fn):
                 print(f"\n❌ {tool_name}")
-                print("   ERROR: Not a FunctionTool (no .fn attribute)")
+                print("   ERROR: Not callable")
                 all_passed = False
                 continue
 
-            sig = inspect.signature(tool_obj.fn)
+            sig = inspect.signature(tool_fn)
             func_params = {n for n in sig.parameters.keys() if n != "self"}
 
             in_schema_not_func = schema_props - func_params

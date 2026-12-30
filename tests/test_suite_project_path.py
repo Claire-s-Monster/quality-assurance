@@ -92,19 +92,19 @@ def _calls(service):
 
 def test_handler_default_project_path_unset(server, monkeypatch, cwd_project):
     captured = _capture(server, monkeypatch)
-    server.quality_execute_comprehensive_suite.fn()
+    server.quality_execute_comprehensive_suite()
     assert captured["config"].project_path is None
 
 
 def test_handler_project_path_reaches_config_resolved(server, monkeypatch, other):
     captured = _capture(server, monkeypatch)
-    server.quality_execute_comprehensive_suite.fn(project_path=str(other))
+    server.quality_execute_comprehensive_suite(project_path=str(other))
     assert captured["config"].project_path == str(other.resolve())
 
 
 def test_handler_nonexistent_project_path_errors(server, monkeypatch, tmp_path):
     captured = _capture(server, monkeypatch)
-    result = server.quality_execute_comprehensive_suite.fn(
+    result = server.quality_execute_comprehensive_suite(
         project_path=str(tmp_path / "missing")
     )
     assert result["status"] == "error"
@@ -116,7 +116,7 @@ def test_handler_file_project_path_errors(server, monkeypatch, tmp_path):
     captured = _capture(server, monkeypatch)
     f = tmp_path / "f.txt"
     f.write_text("x")
-    result = server.quality_execute_comprehensive_suite.fn(project_path=str(f))
+    result = server.quality_execute_comprehensive_suite(project_path=str(f))
     assert result["status"] == "error"
     assert "config" not in captured
 
@@ -126,7 +126,7 @@ def test_handler_target_paths_relative_to_project_path(
 ):
     captured = _capture(server, monkeypatch)
     # lib/pkg exists only under project_path, not under cwd
-    server.quality_execute_comprehensive_suite.fn(
+    server.quality_execute_comprehensive_suite(
         project_path=str(other), target_paths=["lib/pkg"]
     )
     assert captured["config"].target_paths == ["lib/pkg"]
@@ -136,7 +136,7 @@ def test_handler_target_paths_escaping_project_path_errors(
     server, monkeypatch, cwd_project, other
 ):
     captured = _capture(server, monkeypatch)
-    result = server.quality_execute_comprehensive_suite.fn(
+    result = server.quality_execute_comprehensive_suite(
         project_path=str(other), target_paths=["../.."]
     )
     assert result["status"] == "error"
@@ -147,7 +147,7 @@ def test_handler_target_paths_escaping_project_path_errors(
 def test_handler_does_not_chdir(server, monkeypatch, cwd_project, other):
     _capture(server, monkeypatch)
     before = os.getcwd()
-    server.quality_execute_comprehensive_suite.fn(project_path=str(other))
+    server.quality_execute_comprehensive_suite(project_path=str(other))
     assert os.getcwd() == before
 
 
