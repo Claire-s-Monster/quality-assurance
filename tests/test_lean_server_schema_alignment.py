@@ -83,6 +83,7 @@ class TestLeanServerSchemaAlignment:
         not_registered = []
         not_callable = []
         missing_schema = []
+        wrong_schema = []
 
         for tool_name in lean_server_registry.keys():
             if hasattr(main_server_module, tool_name):
@@ -94,7 +95,18 @@ class TestLeanServerSchemaAlignment:
                     not_callable.append(tool_name)
                 if not isinstance(tool.parameters, dict) or not tool.parameters:
                     missing_schema.append(tool_name)
+                else:
+                    app_props = set(tool.parameters.get("properties", {}))
+                    func_params = self._get_function_parameters(
+                        getattr(main_server_module, tool_name)
+                    )
+                    if app_props != func_params:
+                        wrong_schema.append(
+                            f"{tool_name}: app={sorted(app_props)} "
+                            f"fn={sorted(func_params)}"
+                        )
 
+        assert not wrong_schema, f"App schema != function params: {wrong_schema}"
         assert not not_registered, f"Not registered on app: {not_registered}"
         assert not not_callable, f"Not callable: {not_callable}"
         assert not missing_schema, f"Missing parameters schema: {missing_schema}"
@@ -208,23 +220,33 @@ class TestLeanServerSchemaAlignment:
             pytest.fail(report)
 
     def test_execute_tool_invocation_pattern(
-        self, lean_server_registry, main_server_module
+        self, lean_server_registry, main_server_module, monkeypatch
     ):
-        """Test that the execute_tool invocation pattern works for all tools."""
-        invocation_errors = []
+        """_dispatch_tool calls the plain module function and wraps its result."""
+        from quality_assurance.lean_server import QualityAssuranceLeanMCP
 
-        for tool_name in lean_server_registry.keys():
-            if not hasattr(main_server_module, tool_name):
-                invocation_errors.append(f"{tool_name}: Not found in server")
-                continue
+        missing = [
+            n for n in lean_server_registry if not hasattr(main_server_module, n)
+        ]
+        assert not missing, f"Not found in server: {missing}"
 
-            # The invocation pattern used in lean_server.py: call the plain function
-            if not callable(getattr(main_server_module, tool_name)):
-                invocation_errors.append(f"{tool_name}: Not callable")
+        tool_name = next(iter(lean_server_registry))
+        calls = []
 
-        assert not invocation_errors, "Invocation errors:\n" + "\n".join(
-            invocation_errors
-        )
+        def fake_tool(**kwargs):
+            calls.append(kwargs)
+            return {"status": "healthy", "marker": "dispatched"}
+
+        monkeypatch.setattr(main_server_module, tool_name, fake_tool)
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        envelope = lean_mcp._dispatch_tool(tool_name, {"x": 1})
+
+        assert calls == [{"x": 1}]
+        assert envelope == {
+            "tool": tool_name,
+            "status": "success",
+            "result": {"status": "healthy", "marker": "dispatched"},
+        }
 
 
 class TestSchemaAlignmentReport:
@@ -329,9 +351,8 @@ class TestAdapterAlignment:
             if not hasattr(main_server, server_func_name):
                 continue
 
-            tool_obj = getattr(main_server, server_func_name)
-            if not hasattr(tool_obj, "fn"):
-                continue
+            # fastmcp 3+/4: the decorated attribute is the plain function
+            assert callable(getattr(main_server, server_func_name))
 
             # Get adapter method params
             adapter_method = getattr(QualityToolExecutionAdapter, adapter_method_name)
