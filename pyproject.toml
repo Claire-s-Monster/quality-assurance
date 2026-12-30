@@ -218,8 +218,8 @@ env = { PYTHONNOUSERSITE = "1" }
 # Core Python and build system
 python = ">=3.12,<3.14"  # Pin range to avoid surprise updates (currently resolving to 3.13.5)
 hatchling = ">=1.18.0"  # Required for editable installs
-fastmcp = ">=4.2,<5"  # Code/tests rely on the 2.x tool API (`.fn`)
-mcp = ">=2.3,<3"      # mcp 2.x renamed McpError -> MCPError, breaking fastmcp 2.x
+fastmcp = ">=4.2,<5"  # Advisories GHSA-vv7q-7jx5-f767 / GHSA-rww4-4w9c-7733 are fixed only in >=3.2; in 3+ @app.tool() returns the plain function
+mcp = ">=2.3,<3"      # fastmcp 4.2 requires mcp >=2.3
 pydantic = ">=2.10"  # Data validation (required by FastMCP)
 fastapi = ">=0.115.0"  # HTTP transport for MCP server
 uvicorn = ">=0.31.0"   # ASGI server for HTTP transport

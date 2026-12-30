@@ -7,6 +7,9 @@ and historical analysis with JSON persistence.
 """
 
 import json
+import os
+import tempfile
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -18,6 +21,25 @@ from core.models import (
     QualityMetrics,
 )
 from core.ports import QualityTrendAnalysisPort
+
+# FastMCP runs sync tools in worker threads; serialize index read-modify-write.
+_INDEX_LOCK = threading.Lock()
+
+
+def _write_index_atomic(index_file: Path, index: Dict[str, List[str]]) -> None:
+    """Write the index via temp file in the same dir, fsync, then os.replace."""
+    fd, tmp_name = tempfile.mkstemp(
+        dir=index_file.parent, prefix=f".{index_file.name}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(index, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, index_file)
+    except BaseException:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
@@ -567,27 +589,26 @@ class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
         """Update project index with new baseline."""
         index_file = self.metadata_dir / "project_index.json"
 
-        # Load existing index
-        if index_file.exists():
-            with open(index_file, "r") as f:
-                index = json.load(f)
-        else:
-            index = {}
+        with _INDEX_LOCK:
+            # Load existing index
+            if index_file.exists():
+                with open(index_file, "r") as f:
+                    index = json.load(f)
+            else:
+                index = {}
 
-        # Add baseline to project
-        project_name = baseline.project_name
-        if project_name not in index:
-            index[project_name] = []
+            # Add baseline to project
+            project_name = baseline.project_name
+            if project_name not in index:
+                index[project_name] = []
 
-        if baseline.baseline_id not in index[project_name]:
-            index[project_name].append(baseline.baseline_id)
+            if baseline.baseline_id not in index[project_name]:
+                index[project_name].append(baseline.baseline_id)
 
-        # Sort by baseline ID (which should be chronological)
-        index[project_name].sort()
+            # Sort by baseline ID (which should be chronological)
+            index[project_name].sort()
 
-        # Write updated index
-        with open(index_file, "w") as f:
-            json.dump(index, f, indent=2)
+            _write_index_atomic(index_file, index)
 
     def _load_project_index(self) -> Dict[str, List[str]]:
         """Load project index."""
@@ -632,20 +653,20 @@ class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
         """Remove baseline ID from project index."""
         index_file = self.metadata_dir / "project_index.json"
 
-        if not index_file.exists():
-            return
-
         try:
-            with open(index_file, "r") as f:
-                index = json.load(f)
+            with _INDEX_LOCK:
+                if not index_file.exists():
+                    return
 
-            # Remove from all projects
-            for baseline_ids in index.values():
-                if baseline_id in baseline_ids:
-                    baseline_ids.remove(baseline_id)
+                with open(index_file, "r") as f:
+                    index = json.load(f)
 
-            with open(index_file, "w") as f:
-                json.dump(index, f, indent=2)
+                # Remove from all projects
+                for baseline_ids in index.values():
+                    if baseline_id in baseline_ids:
+                        baseline_ids.remove(baseline_id)
+
+                _write_index_atomic(index_file, index)
 
         except (json.JSONDecodeError, ValueError, OSError):
             pass

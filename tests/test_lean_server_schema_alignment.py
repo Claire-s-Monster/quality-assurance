@@ -99,6 +99,54 @@ class TestLeanServerSchemaAlignment:
         assert not not_callable, f"Not callable: {not_callable}"
         assert not missing_schema, f"Missing parameters schema: {missing_schema}"
 
+    FULL_SERVER_TOOLS = frozenset(
+        {
+            "quality_execute_lint_assessment",
+            "quality_execute_typecheck_assessment",
+            "quality_execute_security_scan",
+            "quality_execute_complexity_analysis",
+            "quality_execute_comprehensive_suite",
+            "quality_calculate_quality_score",
+            "quality_generate_recommendations",
+            "quality_detect_quality_patterns",
+            "quality_prioritize_issues",
+            "quality_establish_baseline",
+            "quality_compare_against_baseline",
+            "quality_analyze_trends",
+            "quality_apply_automated_fixes",
+            "quality_generate_comprehensive_report",
+            "quality_execute_pixi_aware_assessment",
+            "quality_optimize_pixi_environment",
+            "quality_generate_pixi_tasks",
+            "quality_validate_pixi_integration",
+            "quality_health_check",
+            "quality_get_server_info",
+            "quality_get_system_health",
+        }
+    )
+    LEAN_SERVER_TOOLS = frozenset({"discover_tools", "get_tool_spec", "execute_tool"})
+
+    @staticmethod
+    def _assert_exact_tools(app, expected: frozenset) -> None:
+        assert set(list_tool_names(app)) == expected
+        empty = [
+            name
+            for name in expected
+            if not _run_sync(lambda n=name: app.get_tool(n)).parameters
+        ]
+        assert not empty, f"Empty parameter schemas: {empty}"
+
+    def test_full_server_wire_tool_names(self, main_server_module):
+        """The full server exposes exactly the expected wire tools."""
+        self._assert_exact_tools(main_server_module.app, self.FULL_SERVER_TOOLS)
+
+    def test_lean_server_wire_tool_names(self):
+        """The lean server exposes exactly the three meta-tools."""
+        from quality_assurance.lean_server import QualityAssuranceLeanMCP
+
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        self._assert_exact_tools(lean_mcp.app, self.LEAN_SERVER_TOOLS)
+
     def test_module_tool_attributes_are_callable(
         self, lean_server_registry, main_server_module
     ):

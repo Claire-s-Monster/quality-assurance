@@ -767,3 +767,55 @@ class TestQualityTrendAnalysisAdapter:
         single_value = [5.0]
         trend = adapter._calculate_simple_trend(single_value)
         assert trend == "stable"
+
+    def test_concurrent_baselines_do_not_lose_index_entries(
+        self,
+        adapter,
+        sample_assessment_results,
+        sample_project_metadata,
+        monkeypatch,
+    ):
+        """Concurrent baseline writes (FastMCP worker threads) keep every entry."""
+        import threading
+
+        n = 16
+        real_load = json.load
+
+        def slow_load(*args, **kwargs):
+            # Widen the read-modify-write window so an unguarded update loses entries.
+            import time
+
+            result = real_load(*args, **kwargs)
+            time.sleep(0.02)
+            return result
+
+        monkeypatch.setattr(json, "load", slow_load)
+
+        barrier = threading.Barrier(n)
+        errors = []
+
+        def worker(i):
+            try:
+                barrier.wait()
+                adapter.establish_baseline(
+                    baseline_id=f"baseline-{i:02d}",
+                    assessment_results=sample_assessment_results,
+                    project_metadata={
+                        **sample_project_metadata,
+                        "project_name": f"project-{i:02d}",
+                    },
+                )
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        monkeypatch.undo()
+        assert not errors
+        index = adapter._load_project_index()
+        assert sorted(index) == [f"project-{i:02d}" for i in range(n)]
+        assert all(index[f"project-{i:02d}"] == [f"baseline-{i:02d}"] for i in range(n))
