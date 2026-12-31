@@ -7,10 +7,12 @@ and historical analysis with JSON persistence.
 """
 
 import contextlib
+import errno
 import json
+import logging
 import os
+import secrets
 import stat
-import tempfile
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,43 +26,10 @@ from core.models import (
 )
 from core.ports import QualityTrendAnalysisPort
 
+logger = logging.getLogger(__name__)
+
 # FastMCP runs sync tools in worker threads; serialize index read-modify-write.
 _INDEX_LOCK = threading.Lock()
-
-
-def _read_umask() -> int:
-    """Return the process umask without a window of changed permissions.
-
-    Prefers the ``Umask:`` line of /proc/self/status (no mutation); otherwise
-    falls back to set-and-restore with a restrictive value.
-    """
-    try:
-        with open("/proc/self/status") as f:
-            for line in f:
-                if line.startswith("Umask:"):
-                    return int(line.split()[1], 8)
-    except (OSError, ValueError, IndexError):
-        pass
-    old = os.umask(0o022)
-    os.umask(old)
-    return old
-
-
-# Read once at import, before worker threads exist: os.umask is process-global,
-# so calling it at runtime would race with file creation in other threads.
-_PROCESS_UMASK = _read_umask()
-
-
-def _target_mode(index_file: Path) -> int:
-    """Mode the replaced file should have.
-
-    Existing target: keep its current mode. New file: regular-file default
-    0o666 & ~umask.
-    """
-    try:
-        return stat.S_IMODE(os.stat(index_file).st_mode)
-    except FileNotFoundError:
-        return 0o666 & ~_PROCESS_UMASK
 
 
 def _fsync_dir(directory: Path) -> None:
@@ -71,32 +40,101 @@ def _fsync_dir(directory: Path) -> None:
     except OSError:
         return
     try:
-        os.fsync(dir_fd)
-    except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            os.fsync(dir_fd)
     finally:
-        os.close(dir_fd)
+        with contextlib.suppress(OSError):
+            os.close(dir_fd)
+
+
+def _adopt_owner(fd: int, target_stat: os.stat_result) -> bool:
+    """Give the temp file the target's uid/gid; False if not permitted."""
+    tmp_stat = os.fstat(fd)
+    if (tmp_stat.st_uid, tmp_stat.st_gid) == (target_stat.st_uid, target_stat.st_gid):
+        return True
+    try:
+        os.fchown(fd, target_stat.st_uid, target_stat.st_gid)
+    except PermissionError:
+        return False
+    except OSError as exc:
+        if exc.errno == errno.EPERM:
+            return False
+        raise
+    return True
+
+
+def _write_in_place(path: Path, index: Dict[str, List[str]]) -> None:
+    """Rewrite the file keeping its inode, owner and mode (non-atomic)."""
+    with open(path, "r+") as f:
+        json.dump(index, f, indent=2)
+        f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
 
 
 def _write_index_atomic(index_file: Path, index: Dict[str, List[str]]) -> None:
-    """Write the index via temp file in the same dir, fsync, then os.replace."""
-    fd, tmp_name = tempfile.mkstemp(
-        dir=index_file.parent, prefix=f".{index_file.name}.", suffix=".tmp"
-    )
+    """Write the index via temp file in the same dir, fsync, then os.replace.
+
+    Policy:
+    - Symlinked index path: resolve it and do the whole atomic write against the
+      real file (temp file in its directory, replace onto it), so the symlink
+      itself is preserved and mode/owner come from the real file.
+    - Existing target: temp file gets its mode (and owner, if we may chown).
+      If chown is not permitted, publishing the temp file would change the
+      owner, so fall back to an in-place rewrite.
+    - New target: the kernel applies the current umask to the 0o666 request.
+    """
+    target = index_file
+    with contextlib.suppress(OSError):
+        if stat.S_ISLNK(os.lstat(index_file).st_mode):
+            target = Path(os.path.realpath(index_file))
+
     try:
-        # mkstemp creates 0600; carry over the target's mode instead.
-        os.fchmod(fd, _target_mode(index_file))
-        with os.fdopen(fd, "w") as f:
-            json.dump(index, f, indent=2)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, index_file)
+        target_stat: Optional[os.stat_result] = os.stat(target)
+    except FileNotFoundError:
+        target_stat = None
+
+    tmp_path = (
+        target.parent / f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(tmp_path, flags, 0o666)
+    owned = False  # True once fdopen has taken ownership of fd
+    in_place = False
+    try:
+        if target_stat is not None:
+            os.fchmod(fd, stat.S_IMODE(target_stat.st_mode))
+            in_place = not _adopt_owner(fd, target_stat)
+        if not in_place:
+            f = os.fdopen(fd, "w")
+            owned = True
+            with f:
+                json.dump(index, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, target)
     except BaseException:
         # Best-effort cleanup must never mask the original error.
+        if not owned:
+            with contextlib.suppress(OSError):
+                os.close(fd)
         with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
+            os.unlink(tmp_path)
         raise
-    _fsync_dir(index_file.parent)
+
+    if in_place:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        logger.warning(
+            "Cannot preserve owner of %s via atomic replace; "
+            "rewriting in place (atomicity skipped)",
+            target,
+        )
+        _write_in_place(target, index)
+        return
+    _fsync_dir(target.parent)
 
 
 class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):

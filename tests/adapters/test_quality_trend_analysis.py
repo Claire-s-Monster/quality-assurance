@@ -777,7 +777,7 @@ class TestQualityTrendAnalysisAdapter:
         """Replacing an existing index keeps its mode (not mkstemp's 0600)."""
         index_file = adapter.metadata_dir / "project_index.json"
         index_file.write_text("{}")
-        index_file.chmod(0o644)
+        index_file.chmod(0o640)
 
         adapter.establish_baseline(
             baseline_id="baseline-mode",
@@ -785,42 +785,132 @@ class TestQualityTrendAnalysisAdapter:
             project_metadata=sample_project_metadata,
         )
 
-        assert stat.S_IMODE(index_file.stat().st_mode) == 0o644
+        assert stat.S_IMODE(index_file.stat().st_mode) == 0o640
 
     @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
     def test_new_index_uses_umask_default_mode(
-        self, adapter, sample_assessment_results, sample_project_metadata, monkeypatch
+        self, adapter, sample_assessment_results, sample_project_metadata
     ):
-        """A newly created index gets 0o666 & ~umask."""
-        from adapters import quality_trend_analysis as qta
-
-        monkeypatch.setattr(qta, "_PROCESS_UMASK", 0o027)
+        """A newly created index gets 0o666 & ~umask (kernel-applied)."""
         index_file = adapter.metadata_dir / "project_index.json"
         index_file.unlink(missing_ok=True)
 
-        adapter.establish_baseline(
-            baseline_id="baseline-umask",
-            assessment_results=sample_assessment_results,
-            project_metadata=sample_project_metadata,
-        )
+        old = os.umask(0o027)
+        try:
+            adapter.establish_baseline(
+                baseline_id="baseline-umask",
+                assessment_results=sample_assessment_results,
+                project_metadata=sample_project_metadata,
+            )
+        finally:
+            os.umask(old)
 
         assert stat.S_IMODE(index_file.stat().st_mode) == 0o640
 
-    def test_read_umask_returns_valid_mask(self):
-        """_read_umask returns 0..0o777 and matches /proc on Linux."""
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX symlinks")
+    def test_symlinked_index_is_preserved(self, tmp_path):
+        """Writing through a symlink updates the real file and keeps the link."""
         from adapters import quality_trend_analysis as qta
 
-        value = qta._read_umask()
-        assert isinstance(value, int)
-        assert 0 <= value <= 0o777
-        try:
-            with open("/proc/self/status") as f:
-                proc = next(
-                    int(line.split()[1], 8) for line in f if line.startswith("Umask:")
+        real_dir = tmp_path / "real"
+        real_dir.mkdir()
+        real = real_dir / "index.json"
+        real.write_text("{}")
+        real.chmod(0o640)
+        link_dir = tmp_path / "links"
+        link_dir.mkdir()
+        link = link_dir / "project_index.json"
+        link.symlink_to(real)
+
+        qta._write_index_atomic(link, {"a": ["b"]})
+
+        assert link.is_symlink()
+        assert link.resolve() == real.resolve()
+        assert json.loads(real.read_text()) == {"a": ["b"]}
+        assert stat.S_IMODE(real.stat().st_mode) == 0o640
+        assert [p.name for p in link_dir.iterdir()] == ["project_index.json"]
+        assert [p.name for p in real_dir.iterdir()] == ["index.json"]
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+    def test_owner_mismatch_falls_back_to_in_place_write(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        """If chown is denied, rewrite in place (same inode) and warn."""
+        import types
+
+        from adapters import quality_trend_analysis as qta
+
+        target = tmp_path / "project_index.json"
+        target.write_text('{"old": ["x"]}' * 5)
+        inode = target.stat().st_ino
+        real_stat = os.stat
+
+        def fake_stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if os.fspath(path) == os.fspath(target):
+                return types.SimpleNamespace(
+                    st_mode=result.st_mode,
+                    st_uid=result.st_uid + 1,
+                    st_gid=result.st_gid + 1,
                 )
-        except (OSError, StopIteration):
-            pytest.skip("/proc/self/status Umask unavailable")
-        assert value == proc
+            return result
+
+        def deny_chown(*args, **kwargs):
+            raise PermissionError("not permitted")
+
+        monkeypatch.setattr(qta.os, "stat", fake_stat)
+        monkeypatch.setattr(qta.os, "fchown", deny_chown)
+
+        with caplog.at_level("WARNING", logger=qta.logger.name):
+            qta._write_index_atomic(target, {"a": ["b"]})
+
+        monkeypatch.undo()
+        assert json.loads(target.read_text()) == {"a": ["b"]}
+        assert target.stat().st_ino == inode
+        assert [p.name for p in tmp_path.iterdir()] == ["project_index.json"]
+        assert any(str(target) in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.skipif(
+        not os.path.isdir("/proc/self/fd"), reason="needs /proc/self/fd"
+    )
+    def test_pre_fdopen_failure_closes_fd_and_removes_temp(self, tmp_path, monkeypatch):
+        """fchmod failure before fdopen must not leak the fd or the temp file."""
+        from adapters import quality_trend_analysis as qta
+
+        target = tmp_path / "project_index.json"
+        target.write_text("{}")
+
+        def bad_fchmod(*args, **kwargs):
+            raise OSError("fchmod failed")
+
+        monkeypatch.setattr(qta.os, "fchmod", bad_fchmod)
+        before = set(os.listdir("/proc/self/fd"))
+
+        with pytest.raises(OSError, match="fchmod failed"):
+            qta._write_index_atomic(target, {"a": ["b"]})
+
+        after = set(os.listdir("/proc/self/fd"))
+        assert after <= before
+        assert [p.name for p in tmp_path.iterdir()] == ["project_index.json"]
+        assert target.read_text() == "{}"
+
+    def test_dir_fsync_failure_does_not_fail_write(self, tmp_path, monkeypatch):
+        """A directory fsync/close error after replace is swallowed."""
+        from adapters import quality_trend_analysis as qta
+
+        real_fsync = os.fsync
+
+        def fsync_fail_on_dir(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("dir fsync failed")
+            real_fsync(fd)
+
+        monkeypatch.setattr(qta.os, "fsync", fsync_fail_on_dir)
+        target = tmp_path / "project_index.json"
+
+        qta._write_index_atomic(target, {"a": ["b"]})
+
+        assert json.loads(target.read_text()) == {"a": ["b"]}
 
     def test_write_failure_propagates_when_cleanup_fails(self, tmp_path, monkeypatch):
         """A failing temp-file unlink must not mask the os.replace error."""
