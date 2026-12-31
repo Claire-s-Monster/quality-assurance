@@ -6,6 +6,8 @@ and regression detection with JSON persistence.
 """
 
 import json
+import os
+import stat
 import tempfile
 from datetime import datetime, UTC, timedelta
 from pathlib import Path
@@ -767,6 +769,74 @@ class TestQualityTrendAnalysisAdapter:
         single_value = [5.0]
         trend = adapter._calculate_simple_trend(single_value)
         assert trend == "stable"
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+    def test_index_update_preserves_existing_mode(
+        self, adapter, sample_assessment_results, sample_project_metadata
+    ):
+        """Replacing an existing index keeps its mode (not mkstemp's 0600)."""
+        index_file = adapter.metadata_dir / "project_index.json"
+        index_file.write_text("{}")
+        index_file.chmod(0o644)
+
+        adapter.establish_baseline(
+            baseline_id="baseline-mode",
+            assessment_results=sample_assessment_results,
+            project_metadata=sample_project_metadata,
+        )
+
+        assert stat.S_IMODE(index_file.stat().st_mode) == 0o644
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX file modes")
+    def test_new_index_uses_umask_default_mode(
+        self, adapter, sample_assessment_results, sample_project_metadata, monkeypatch
+    ):
+        """A newly created index gets 0o666 & ~umask."""
+        from adapters import quality_trend_analysis as qta
+
+        monkeypatch.setattr(qta, "_PROCESS_UMASK", 0o027)
+        index_file = adapter.metadata_dir / "project_index.json"
+        index_file.unlink(missing_ok=True)
+
+        adapter.establish_baseline(
+            baseline_id="baseline-umask",
+            assessment_results=sample_assessment_results,
+            project_metadata=sample_project_metadata,
+        )
+
+        assert stat.S_IMODE(index_file.stat().st_mode) == 0o640
+
+    def test_read_umask_returns_valid_mask(self):
+        """_read_umask returns 0..0o777 and matches /proc on Linux."""
+        from adapters import quality_trend_analysis as qta
+
+        value = qta._read_umask()
+        assert isinstance(value, int)
+        assert 0 <= value <= 0o777
+        try:
+            with open("/proc/self/status") as f:
+                proc = next(
+                    int(line.split()[1], 8) for line in f if line.startswith("Umask:")
+                )
+        except (OSError, StopIteration):
+            pytest.skip("/proc/self/status Umask unavailable")
+        assert value == proc
+
+    def test_write_failure_propagates_when_cleanup_fails(self, tmp_path, monkeypatch):
+        """A failing temp-file unlink must not mask the os.replace error."""
+        from adapters import quality_trend_analysis as qta
+
+        def bad_replace(*args, **kwargs):
+            raise OSError("replace failed")
+
+        def bad_unlink(*args, **kwargs):
+            raise OSError("unlink failed")
+
+        monkeypatch.setattr(qta.os, "replace", bad_replace)
+        monkeypatch.setattr(qta.os, "unlink", bad_unlink)
+
+        with pytest.raises(OSError, match="replace failed"):
+            qta._write_index_atomic(tmp_path / "project_index.json", {"a": ["b"]})
 
     def test_concurrent_baselines_do_not_lose_index_entries(
         self,

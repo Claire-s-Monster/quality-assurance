@@ -28,11 +28,11 @@ class TestLeanServerSchemaAlignment:
     """Test that lean server schemas match actual function signatures."""
 
     @pytest.fixture
-    def lean_server_registry(self) -> Dict[str, Dict[str, Any]]:
+    def lean_server_registry(self, tmp_path) -> Dict[str, Dict[str, Any]]:
         """Get the lean server tool registry."""
         from quality_assurance.lean_server import QualityAssuranceLeanMCP
 
-        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
         return lean_mcp.tool_registry
 
     @pytest.fixture
@@ -152,11 +152,11 @@ class TestLeanServerSchemaAlignment:
         """The full server exposes exactly the expected wire tools."""
         self._assert_exact_tools(main_server_module.app, self.FULL_SERVER_TOOLS)
 
-    def test_lean_server_wire_tool_names(self):
+    def test_lean_server_wire_tool_names(self, tmp_path):
         """The lean server exposes exactly the three meta-tools."""
         from quality_assurance.lean_server import QualityAssuranceLeanMCP
 
-        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
         self._assert_exact_tools(lean_mcp.app, self.LEAN_SERVER_TOOLS)
 
     def test_module_tool_attributes_are_callable(
@@ -220,7 +220,7 @@ class TestLeanServerSchemaAlignment:
             pytest.fail(report)
 
     def test_execute_tool_invocation_pattern(
-        self, lean_server_registry, main_server_module, monkeypatch
+        self, lean_server_registry, main_server_module, monkeypatch, tmp_path
     ):
         """_dispatch_tool calls the plain module function and wraps its result."""
         from quality_assurance.lean_server import QualityAssuranceLeanMCP
@@ -238,7 +238,7 @@ class TestLeanServerSchemaAlignment:
             return {"status": "healthy", "marker": "dispatched"}
 
         monkeypatch.setattr(main_server_module, tool_name, fake_tool)
-        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
         envelope = lean_mcp._dispatch_tool(tool_name, {"x": 1})
 
         assert calls == [{"x": 1}]
@@ -252,12 +252,12 @@ class TestLeanServerSchemaAlignment:
 class TestSchemaAlignmentReport:
     """Generate a detailed alignment report."""
 
-    def test_generate_alignment_report(self, capsys):
+    def test_generate_alignment_report(self, capsys, tmp_path):
         """Generate and print a complete alignment report."""
         from quality_assurance.lean_server import QualityAssuranceLeanMCP
         from quality_assurance import server as main_server
 
-        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
         registry = lean_mcp.tool_registry
 
         print("\n" + "=" * 80)

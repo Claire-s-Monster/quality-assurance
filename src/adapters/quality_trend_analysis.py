@@ -6,8 +6,10 @@ capabilities including baseline creation, comparison, regression detection,
 and historical analysis with JSON persistence.
 """
 
+import contextlib
 import json
 import os
+import stat
 import tempfile
 import threading
 from datetime import UTC, datetime, timedelta
@@ -26,20 +28,75 @@ from core.ports import QualityTrendAnalysisPort
 _INDEX_LOCK = threading.Lock()
 
 
+def _read_umask() -> int:
+    """Return the process umask without a window of changed permissions.
+
+    Prefers the ``Umask:`` line of /proc/self/status (no mutation); otherwise
+    falls back to set-and-restore with a restrictive value.
+    """
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    old = os.umask(0o022)
+    os.umask(old)
+    return old
+
+
+# Read once at import, before worker threads exist: os.umask is process-global,
+# so calling it at runtime would race with file creation in other threads.
+_PROCESS_UMASK = _read_umask()
+
+
+def _target_mode(index_file: Path) -> int:
+    """Mode the replaced file should have.
+
+    Existing target: keep its current mode. New file: regular-file default
+    0o666 & ~umask.
+    """
+    try:
+        return stat.S_IMODE(os.stat(index_file).st_mode)
+    except FileNotFoundError:
+        return 0o666 & ~_PROCESS_UMASK
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Best-effort fsync of a directory so a rename is durable."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        dir_fd = os.open(directory, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(dir_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(dir_fd)
+
+
 def _write_index_atomic(index_file: Path, index: Dict[str, List[str]]) -> None:
     """Write the index via temp file in the same dir, fsync, then os.replace."""
     fd, tmp_name = tempfile.mkstemp(
         dir=index_file.parent, prefix=f".{index_file.name}.", suffix=".tmp"
     )
     try:
+        # mkstemp creates 0600; carry over the target's mode instead.
+        os.fchmod(fd, _target_mode(index_file))
         with os.fdopen(fd, "w") as f:
             json.dump(index, f, indent=2)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_name, index_file)
     except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
+        # Best-effort cleanup must never mask the original error.
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_name)
         raise
+    _fsync_dir(index_file.parent)
 
 
 class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
