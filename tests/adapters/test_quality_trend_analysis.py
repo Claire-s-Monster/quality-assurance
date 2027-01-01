@@ -979,3 +979,72 @@ class TestQualityTrendAnalysisAdapter:
         index = adapter._load_project_index()
         assert sorted(index) == [f"project-{i:02d}" for i in range(n)]
         assert all(index[f"project-{i:02d}"] == [f"baseline-{i:02d}"] for i in range(n))
+
+    @pytest.mark.skipif(os.name != "posix", reason="POSIX ownership")
+    def test_reader_never_sees_partial_index_during_in_place_fallback(
+        self, adapter, monkeypatch
+    ):
+        """Readers take the index lock, so a slow non-atomic rewrite is invisible."""
+        import threading
+        import time
+        import types
+
+        from adapters import quality_trend_analysis as qta
+
+        index_file = adapter.metadata_dir / "project_index.json"
+        ids = [f"baseline-{i:03d}" for i in range(40)]
+        index_file.write_text(json.dumps({"proj": ids}, indent=2))
+
+        real_stat = os.stat
+        real_dump = json.dump
+
+        def fake_stat(path, *args, **kwargs):
+            result = real_stat(path, *args, **kwargs)
+            if os.fspath(path) == os.fspath(index_file):
+                return types.SimpleNamespace(
+                    st_mode=result.st_mode,
+                    st_uid=result.st_uid + 1,
+                    st_gid=result.st_gid + 1,
+                )
+            return result
+
+        def deny_chown(*args, **kwargs):
+            raise PermissionError("not permitted")
+
+        def slow_dump(obj, fp, **kwargs):
+            text = json.dumps(obj, **kwargs)
+            for i in range(0, len(text), 16):
+                fp.write(text[i : i + 16])
+                fp.flush()
+                time.sleep(0.001)
+
+        monkeypatch.setattr(qta.os, "stat", fake_stat)
+        monkeypatch.setattr(qta.os, "fchown", deny_chown)
+        monkeypatch.setattr(json, "dump", slow_dump)
+
+        stop = threading.Event()
+        bad = []
+        reads = []
+
+        def reader():
+            while not stop.is_set():
+                history = adapter._load_project_index().get("proj")
+                reads.append(1)
+                if not history:
+                    bad.append(history)
+
+        t = threading.Thread(target=reader)
+        t.start()
+        try:
+            for _ in range(3):
+                with qta._INDEX_LOCK:
+                    qta._write_index_atomic(index_file, {"proj": ids})
+        finally:
+            stop.set()
+            t.join()
+
+        monkeypatch.undo()
+        assert reads
+        assert not bad
+        assert real_dump is json.dump
+        assert json.loads(index_file.read_text()) == {"proj": ids}

@@ -137,6 +137,19 @@ def _write_index_atomic(index_file: Path, index: Dict[str, List[str]]) -> None:
     _fsync_dir(target.parent)
 
 
+def _read_index(index_file: Path) -> Dict[str, List[str]]:
+    """Read the index under _INDEX_LOCK (not re-entrant: never call while held)."""
+    with _INDEX_LOCK:
+        if not index_file.exists():
+            return {}
+        try:
+            with open(index_file, "r") as f:
+                index: Dict[str, List[str]] = json.load(f)
+                return index
+        except (json.JSONDecodeError, ValueError):
+            return {}
+
+
 class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
     """
     Adapter for quality trend analysis and baseline management.
@@ -709,15 +722,7 @@ class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
         """Load project index."""
         index_file = self.metadata_dir / "project_index.json"
 
-        if not index_file.exists():
-            return {}
-
-        try:
-            with open(index_file, "r") as f:
-                index: Dict[str, List[str]] = json.load(f)
-                return index
-        except (json.JSONDecodeError, ValueError):
-            return {}
+        return _read_index(index_file)
 
     def _cleanup_expired_baselines(self) -> None:
         """Clean up expired baselines."""
