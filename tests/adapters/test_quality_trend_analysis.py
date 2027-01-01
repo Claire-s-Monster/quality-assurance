@@ -986,17 +986,23 @@ class TestQualityTrendAnalysisAdapter:
     ):
         """Readers take the index lock, so a slow non-atomic rewrite is invisible."""
         import threading
-        import time
         import types
 
         from adapters import quality_trend_analysis as qta
 
         index_file = adapter.metadata_dir / "project_index.json"
-        ids = [f"baseline-{i:03d}" for i in range(40)]
-        index_file.write_text(json.dumps({"proj": ids}, indent=2))
+        ids_a = [f"a-{i:03d}" for i in range(40)]
+        ids_b = [f"replacement-baseline-{i:03d}" for i in range(10)]
+        index_file.write_text(json.dumps({"proj": ids_a}, indent=2))
 
         real_stat = os.stat
         real_dump = json.dump
+        partial_written = threading.Event()
+        release = threading.Event()
+        reader_started = threading.Event()
+        reader_done = threading.Event()
+        results = []
+        errors = []
 
         def fake_stat(path, *args, **kwargs):
             result = real_stat(path, *args, **kwargs)
@@ -1011,40 +1017,57 @@ class TestQualityTrendAnalysisAdapter:
         def deny_chown(*args, **kwargs):
             raise PermissionError("not permitted")
 
-        def slow_dump(obj, fp, **kwargs):
+        def blocking_dump(obj, fp, **kwargs):
+            # Flush an invalid-JSON prefix of the new payload, then pause.
             text = json.dumps(obj, **kwargs)
-            for i in range(0, len(text), 16):
-                fp.write(text[i : i + 16])
-                fp.flush()
-                time.sleep(0.001)
+            fp.write(text[: len(text) // 2])
+            fp.flush()
+            partial_written.set()
+            if not release.wait(timeout=10):
+                raise RuntimeError("writer never released")
+            fp.write(text[len(text) // 2 :])
+
+        def writer():
+            try:
+                with qta._INDEX_LOCK:
+                    qta._write_index_atomic(index_file, {"proj": ids_b})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def reader():
+            reader_started.set()
+            try:
+                results.append(adapter._load_project_index().get("proj"))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+            finally:
+                reader_done.set()
 
         monkeypatch.setattr(qta.os, "stat", fake_stat)
         monkeypatch.setattr(qta.os, "fchown", deny_chown)
-        monkeypatch.setattr(json, "dump", slow_dump)
+        monkeypatch.setattr(json, "dump", blocking_dump)
 
-        stop = threading.Event()
-        bad = []
-        reads = []
-
-        def reader():
-            while not stop.is_set():
-                history = adapter._load_project_index().get("proj")
-                reads.append(1)
-                if not history:
-                    bad.append(history)
-
-        t = threading.Thread(target=reader)
-        t.start()
+        wt = threading.Thread(target=writer, daemon=True)
+        rt = threading.Thread(target=reader, daemon=True)
         try:
-            for _ in range(3):
-                with qta._INDEX_LOCK:
-                    qta._write_index_atomic(index_file, {"proj": ids})
+            wt.start()
+            assert partial_written.wait(timeout=10), "writer never paused"
+            # Writer is paused mid-write, still holding _INDEX_LOCK.
+            with pytest.raises(json.JSONDecodeError):
+                json.loads(index_file.read_text())
+            rt.start()
+            assert reader_started.wait(timeout=10)
+            rt.join(timeout=0.3)
+            assert not reader_done.is_set(), "reader did not wait on the lock"
         finally:
-            stop.set()
-            t.join()
+            release.set()
+            wt.join(timeout=10)
+            rt.join(timeout=10)
 
         monkeypatch.undo()
-        assert reads
-        assert not bad
+        assert not wt.is_alive()
+        assert not rt.is_alive()
+        assert not errors
+        assert results == [ids_b]
         assert real_dump is json.dump
-        assert json.loads(index_file.read_text()) == {"proj": ids}
+        assert json.loads(index_file.read_text()) == {"proj": ids_b}
