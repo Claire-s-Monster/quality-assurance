@@ -119,7 +119,7 @@ def assess(monkeypatch, tmp_path, result, **kwargs):
     monkeypatch.setattr(
         main_server, "container", Mock(pixi_executor=AdapterBackedFake(result))
     )
-    return main_server.quality_execute_pixi_aware_assessment.fn(
+    return main_server.quality_execute_pixi_aware_assessment(
         tools=["bandit"], project_path=str(tmp_path), **kwargs
     )
 

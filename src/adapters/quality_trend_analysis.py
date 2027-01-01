@@ -6,7 +6,14 @@ capabilities including baseline creation, comparison, regression detection,
 and historical analysis with JSON persistence.
 """
 
+import contextlib
+import errno
 import json
+import logging
+import os
+import secrets
+import stat
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -18,6 +25,129 @@ from core.models import (
     QualityMetrics,
 )
 from core.ports import QualityTrendAnalysisPort
+
+logger = logging.getLogger(__name__)
+
+# FastMCP runs sync tools in worker threads; serialize index read-modify-write.
+_INDEX_LOCK = threading.Lock()
+
+
+def _fsync_dir(directory: Path) -> None:
+    """Best-effort fsync of a directory so a rename is durable."""
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+    try:
+        dir_fd = os.open(directory, flags)
+    except OSError:
+        return
+    try:
+        with contextlib.suppress(OSError):
+            os.fsync(dir_fd)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(dir_fd)
+
+
+def _adopt_owner(fd: int, target_stat: os.stat_result) -> bool:
+    """Give the temp file the target's uid/gid; False if not permitted."""
+    tmp_stat = os.fstat(fd)
+    if (tmp_stat.st_uid, tmp_stat.st_gid) == (target_stat.st_uid, target_stat.st_gid):
+        return True
+    try:
+        os.fchown(fd, target_stat.st_uid, target_stat.st_gid)
+    except PermissionError:
+        return False
+    except OSError as exc:
+        if exc.errno == errno.EPERM:
+            return False
+        raise
+    return True
+
+
+def _write_in_place(path: Path, index: Dict[str, List[str]]) -> None:
+    """Rewrite the file keeping its inode, owner and mode (non-atomic)."""
+    with open(path, "r+") as f:
+        json.dump(index, f, indent=2)
+        f.truncate()
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _write_index_atomic(index_file: Path, index: Dict[str, List[str]]) -> None:
+    """Write the index via temp file in the same dir, fsync, then os.replace.
+
+    Policy:
+    - Symlinked index path: resolve it and do the whole atomic write against the
+      real file (temp file in its directory, replace onto it), so the symlink
+      itself is preserved and mode/owner come from the real file.
+    - Existing target: temp file gets its mode (and owner, if we may chown).
+      If chown is not permitted, publishing the temp file would change the
+      owner, so fall back to an in-place rewrite.
+    - New target: the kernel applies the current umask to the 0o666 request.
+    """
+    target = index_file
+    with contextlib.suppress(OSError):
+        if stat.S_ISLNK(os.lstat(index_file).st_mode):
+            target = Path(os.path.realpath(index_file))
+
+    try:
+        target_stat: Optional[os.stat_result] = os.stat(target)
+    except FileNotFoundError:
+        target_stat = None
+
+    tmp_path = (
+        target.parent / f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp"
+    )
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(tmp_path, flags, 0o666)
+    owned = False  # True once fdopen has taken ownership of fd
+    in_place = False
+    try:
+        if target_stat is not None:
+            os.fchmod(fd, stat.S_IMODE(target_stat.st_mode))
+            in_place = not _adopt_owner(fd, target_stat)
+        if not in_place:
+            f = os.fdopen(fd, "w")
+            owned = True
+            with f:
+                json.dump(index, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, target)
+    except BaseException:
+        # Best-effort cleanup must never mask the original error.
+        if not owned:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
+
+    if in_place:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        logger.warning(
+            "Cannot preserve owner of %s via atomic replace; "
+            "rewriting in place (atomicity skipped)",
+            target,
+        )
+        _write_in_place(target, index)
+        return
+    _fsync_dir(target.parent)
+
+
+def _read_index(index_file: Path) -> Dict[str, List[str]]:
+    """Read the index under _INDEX_LOCK (not re-entrant: never call while held)."""
+    with _INDEX_LOCK:
+        if not index_file.exists():
+            return {}
+        try:
+            with open(index_file, "r") as f:
+                index: Dict[str, List[str]] = json.load(f)
+                return index
+        except (json.JSONDecodeError, ValueError):
+            return {}
 
 
 class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
@@ -567,41 +697,32 @@ class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
         """Update project index with new baseline."""
         index_file = self.metadata_dir / "project_index.json"
 
-        # Load existing index
-        if index_file.exists():
-            with open(index_file, "r") as f:
-                index = json.load(f)
-        else:
-            index = {}
+        with _INDEX_LOCK:
+            # Load existing index
+            if index_file.exists():
+                with open(index_file, "r") as f:
+                    index = json.load(f)
+            else:
+                index = {}
 
-        # Add baseline to project
-        project_name = baseline.project_name
-        if project_name not in index:
-            index[project_name] = []
+            # Add baseline to project
+            project_name = baseline.project_name
+            if project_name not in index:
+                index[project_name] = []
 
-        if baseline.baseline_id not in index[project_name]:
-            index[project_name].append(baseline.baseline_id)
+            if baseline.baseline_id not in index[project_name]:
+                index[project_name].append(baseline.baseline_id)
 
-        # Sort by baseline ID (which should be chronological)
-        index[project_name].sort()
+            # Sort by baseline ID (which should be chronological)
+            index[project_name].sort()
 
-        # Write updated index
-        with open(index_file, "w") as f:
-            json.dump(index, f, indent=2)
+            _write_index_atomic(index_file, index)
 
     def _load_project_index(self) -> Dict[str, List[str]]:
         """Load project index."""
         index_file = self.metadata_dir / "project_index.json"
 
-        if not index_file.exists():
-            return {}
-
-        try:
-            with open(index_file, "r") as f:
-                index: Dict[str, List[str]] = json.load(f)
-                return index
-        except (json.JSONDecodeError, ValueError):
-            return {}
+        return _read_index(index_file)
 
     def _cleanup_expired_baselines(self) -> None:
         """Clean up expired baselines."""
@@ -632,20 +753,20 @@ class QualityTrendAnalysisAdapter(QualityTrendAnalysisPort):
         """Remove baseline ID from project index."""
         index_file = self.metadata_dir / "project_index.json"
 
-        if not index_file.exists():
-            return
-
         try:
-            with open(index_file, "r") as f:
-                index = json.load(f)
+            with _INDEX_LOCK:
+                if not index_file.exists():
+                    return
 
-            # Remove from all projects
-            for baseline_ids in index.values():
-                if baseline_id in baseline_ids:
-                    baseline_ids.remove(baseline_id)
+                with open(index_file, "r") as f:
+                    index = json.load(f)
 
-            with open(index_file, "w") as f:
-                json.dump(index, f, indent=2)
+                # Remove from all projects
+                for baseline_ids in index.values():
+                    if baseline_id in baseline_ids:
+                        baseline_ids.remove(baseline_id)
+
+                _write_index_atomic(index_file, index)
 
         except (json.JSONDecodeError, ValueError, OSError):
             pass

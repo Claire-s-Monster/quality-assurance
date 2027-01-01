@@ -88,7 +88,7 @@ class TestLintAssessmentProjectPathVisibility:
         fake = _FakeOrchestrationService(working_dir="/fake/server/cwd")
         monkeypatch.setattr(main_server_module, "orchestration_service", fake)
 
-        result = main_server_module.quality_execute_lint_assessment.fn(
+        result = main_server_module.quality_execute_lint_assessment(
             project_path=str(tmp_path)
         )
 
@@ -105,7 +105,7 @@ class TestLintAssessmentProjectPathVisibility:
         fake = _FakeOrchestrationService(working_dir="/fake/server/cwd")
         monkeypatch.setattr(main_server_module, "orchestration_service", fake)
 
-        result = main_server_module.quality_execute_lint_assessment.fn()
+        result = main_server_module.quality_execute_lint_assessment()
 
         assert result["project_path_supplied"] is False
         assert result["project_path_resolved"] == "/fake/server/cwd"
@@ -117,7 +117,7 @@ class TestLintAssessmentProjectPathVisibility:
 
 class TestPixiAwareAssessmentGuard:
     def test_rejects_relative_project_path(self, main_server_module):
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             project_path="relative/path"
         )
 
@@ -128,7 +128,7 @@ class TestPixiAwareAssessmentGuard:
     def test_rejects_nonexistent_project_path(self, main_server_module, tmp_path):
         missing = str(tmp_path / "does-not-exist")
 
-        result = main_server_module.quality_execute_pixi_aware_assessment.fn(
+        result = main_server_module.quality_execute_pixi_aware_assessment(
             project_path=missing
         )
 

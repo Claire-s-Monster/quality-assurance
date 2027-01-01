@@ -87,7 +87,7 @@ def test_baseline_handler_reads_real_baseline_fields(server):
     )
     server.fake.establish_quality_baseline = lambda **kw: baseline
 
-    result = server.quality_establish_baseline.fn()
+    result = server.quality_establish_baseline()
 
     assert "error" not in result, result
     snapshot = result["quality_snapshot"]
@@ -114,7 +114,7 @@ def test_comparison_handler_reads_real_comparison_fields(server):
     )
     server.fake.compare_against_baseline = lambda **kw: comparison
 
-    result = server.quality_compare_against_baseline.fn(baseline_id="b1")
+    result = server.quality_compare_against_baseline(baseline_id="b1")
 
     assert "error" not in result, result
     assert result["comparison_results"]["overall_score_delta"] == -0.5
@@ -149,7 +149,7 @@ def test_report_handler_reads_real_report_fields(server):
     server.fake.quality_reporting = object()
     server.fake.generate_quality_report = lambda **kw: _report("# Report")
 
-    result = server.quality_generate_comprehensive_report.fn()
+    result = server.quality_generate_comprehensive_report()
 
     assert "error" not in result, result
     assert result["report_metadata"]["format"] == "markdown"
@@ -182,7 +182,7 @@ def test_apply_fixes_serializes_dict_failed_and_skipped_entries(server):
     server.fake.automated_fix = object()
     server.fake.apply_automated_fixes = lambda **kw: _fix_result()
 
-    result = server.quality_apply_automated_fixes.fn(fix_types=["imports"])
+    result = server.quality_apply_automated_fixes(fix_types=["imports"])
 
     assert "error" not in result, result
     assert result["fix_results"]["failed_fixes"] == [{"file": "a.py", "reason": "boom"}]
@@ -226,7 +226,7 @@ def test_complexity_handler_uses_complexity_score(server, tmp_path):
         pixi_executor=SimpleNamespace(working_dir="/w"),
     )
 
-    result = server.quality_execute_complexity_analysis.fn(
+    result = server.quality_execute_complexity_analysis(
         project_path=str(tmp_path), complexity_threshold=10
     )
 
@@ -256,7 +256,7 @@ def test_generate_pixi_tasks_handles_dataclass_templates(server, monkeypatch):
         raising=False,
     )
 
-    result = server.quality_generate_pixi_tasks.fn(
+    result = server.quality_generate_pixi_tasks(
         tools=["ruff"], integration_mode="integrated"
     )
 
@@ -278,7 +278,7 @@ def test_generate_pixi_tasks_json_format_is_serializable(server, monkeypatch):
         raising=False,
     )
 
-    result = server.quality_generate_pixi_tasks.fn(tools=["ruff"], output_format="JSON")
+    result = server.quality_generate_pixi_tasks(tools=["ruff"], output_format="JSON")
 
     assert (
         result["generated_tasks"]["individual_tasks"]["ruff"]["task_name"]
@@ -296,7 +296,7 @@ def test_validation_mode_lookup_is_case_insensitive(server):
 
     server.fake.apply_automated_fixes = apply
 
-    result = server.quality_apply_automated_fixes.fn(
+    result = server.quality_apply_automated_fixes(
         fix_types=["imports"], validation_mode="Permissive"
     )
 
@@ -311,7 +311,7 @@ def test_validation_mode_none_and_unknown_fall_back_to_strict(server):
     )
 
     for mode in (None, "moderate"):
-        result = server.quality_apply_automated_fixes.fn(
+        result = server.quality_apply_automated_fixes(
             fix_types=["imports"], validation_mode=mode
         )
         assert result["validation_results"]["validation_mode"] == "strict"
@@ -335,9 +335,7 @@ def test_report_format_and_template_lookup(server, fmt, template, expected_fmt):
 
     server.fake.generate_quality_report = generate
 
-    result = server.quality_generate_comprehensive_report.fn(
-        format=fmt, template=template
-    )
+    result = server.quality_generate_comprehensive_report(format=fmt, template=template)
 
     assert "error" not in result, result
     assert seen["format"] == ReportFormat(expected_fmt)
@@ -369,7 +367,7 @@ def test_suite_custom_target_paths_are_honoured_without_warning(
     monkeypatch.chdir(tmp_path)
     server.fake.execute_comprehensive_suite = _suite_result
 
-    result = server.quality_execute_comprehensive_suite.fn(
+    result = server.quality_execute_comprehensive_suite(
         included_tools=["ruff"], target_paths=["lib/", "pkg/"]
     )
 
@@ -380,6 +378,6 @@ def test_suite_custom_target_paths_are_honoured_without_warning(
 def test_suite_default_target_paths_produce_no_warning(server):
     server.fake.execute_comprehensive_suite = _suite_result
 
-    result = server.quality_execute_comprehensive_suite.fn(included_tools=["ruff"])
+    result = server.quality_execute_comprehensive_suite(included_tools=["ruff"])
 
     assert result["warnings"] == []

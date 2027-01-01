@@ -5,7 +5,7 @@ Test suite to verify lean server schema alignment with actual function implement
 This test ensures that:
 1. All tools in the lean server registry exist in the main server
 2. Schema properties match function parameter names
-3. FunctionTool objects can be properly invoked via .fn attribute
+3. Tools are registered on the app and the module-level functions are callable
 4. Server.py function calls match adapter signatures
 
 Run with: pixi run python -m pytest tests/test_lean_server_schema_alignment.py -v
@@ -18,6 +18,8 @@ from typing import Dict, Any, Set
 
 import pytest
 
+from tests._fastmcp_tools import _run_sync, list_tool_names
+
 # Add source paths
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
@@ -26,11 +28,11 @@ class TestLeanServerSchemaAlignment:
     """Test that lean server schemas match actual function signatures."""
 
     @pytest.fixture
-    def lean_server_registry(self) -> Dict[str, Dict[str, Any]]:
+    def lean_server_registry(self, tmp_path) -> Dict[str, Dict[str, Any]]:
         """Get the lean server tool registry."""
         from quality_assurance.lean_server import QualityAssuranceLeanMCP
 
-        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
         return lean_mcp.tool_registry
 
     @pytest.fixture
@@ -71,39 +73,102 @@ class TestLeanServerSchemaAlignment:
 
         assert not missing_tools, f"Tools missing from main server: {missing_tools}"
 
-    def test_all_tools_are_function_tools(
+    def test_all_tools_are_registered_with_schema(
         self, lean_server_registry, main_server_module
     ):
-        """Verify all tools are FunctionTool objects with .fn attribute."""
-        from fastmcp.tools.tool import FunctionTool
+        """Verify all tools are registered on the app with a callable fn and schema."""
+        app = main_server_module.app
+        registered = set(list_tool_names(app))
 
-        not_function_tools = []
-        missing_fn_attr = []
-
-        for tool_name in lean_server_registry.keys():
-            if hasattr(main_server_module, tool_name):
-                tool_obj = getattr(main_server_module, tool_name)
-
-                if not isinstance(tool_obj, FunctionTool):
-                    not_function_tools.append(tool_name)
-                elif not hasattr(tool_obj, "fn"):
-                    missing_fn_attr.append(tool_name)
-
-        assert not not_function_tools, f"Not FunctionTool: {not_function_tools}"
-        assert not missing_fn_attr, f"Missing .fn attribute: {missing_fn_attr}"
-
-    def test_all_fn_attributes_are_callable(
-        self, lean_server_registry, main_server_module
-    ):
-        """Verify all .fn attributes are callable."""
+        not_registered = []
         not_callable = []
+        missing_schema = []
+        wrong_schema = []
 
         for tool_name in lean_server_registry.keys():
             if hasattr(main_server_module, tool_name):
-                tool_obj = getattr(main_server_module, tool_name)
-                if hasattr(tool_obj, "fn"):
-                    if not callable(tool_obj.fn):
-                        not_callable.append(tool_name)
+                if tool_name not in registered:
+                    not_registered.append(tool_name)
+                    continue
+                tool = _run_sync(lambda n=tool_name: app.get_tool(n))
+                if not callable(tool.fn):
+                    not_callable.append(tool_name)
+                if not isinstance(tool.parameters, dict) or not tool.parameters:
+                    missing_schema.append(tool_name)
+                else:
+                    app_props = set(tool.parameters.get("properties", {}))
+                    func_params = self._get_function_parameters(
+                        getattr(main_server_module, tool_name)
+                    )
+                    if app_props != func_params:
+                        wrong_schema.append(
+                            f"{tool_name}: app={sorted(app_props)} "
+                            f"fn={sorted(func_params)}"
+                        )
+
+        assert not wrong_schema, f"App schema != function params: {wrong_schema}"
+        assert not not_registered, f"Not registered on app: {not_registered}"
+        assert not not_callable, f"Not callable: {not_callable}"
+        assert not missing_schema, f"Missing parameters schema: {missing_schema}"
+
+    FULL_SERVER_TOOLS = frozenset(
+        {
+            "quality_execute_lint_assessment",
+            "quality_execute_typecheck_assessment",
+            "quality_execute_security_scan",
+            "quality_execute_complexity_analysis",
+            "quality_execute_comprehensive_suite",
+            "quality_calculate_quality_score",
+            "quality_generate_recommendations",
+            "quality_detect_quality_patterns",
+            "quality_prioritize_issues",
+            "quality_establish_baseline",
+            "quality_compare_against_baseline",
+            "quality_analyze_trends",
+            "quality_apply_automated_fixes",
+            "quality_generate_comprehensive_report",
+            "quality_execute_pixi_aware_assessment",
+            "quality_optimize_pixi_environment",
+            "quality_generate_pixi_tasks",
+            "quality_validate_pixi_integration",
+            "quality_health_check",
+            "quality_get_server_info",
+            "quality_get_system_health",
+        }
+    )
+    LEAN_SERVER_TOOLS = frozenset({"discover_tools", "get_tool_spec", "execute_tool"})
+
+    @staticmethod
+    def _assert_exact_tools(app, expected: frozenset) -> None:
+        assert set(list_tool_names(app)) == expected
+        empty = [
+            name
+            for name in expected
+            if not _run_sync(lambda n=name: app.get_tool(n)).parameters
+        ]
+        assert not empty, f"Empty parameter schemas: {empty}"
+
+    def test_full_server_wire_tool_names(self, main_server_module):
+        """The full server exposes exactly the expected wire tools."""
+        self._assert_exact_tools(main_server_module.app, self.FULL_SERVER_TOOLS)
+
+    def test_lean_server_wire_tool_names(self, tmp_path):
+        """The lean server exposes exactly the three meta-tools."""
+        from quality_assurance.lean_server import QualityAssuranceLeanMCP
+
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
+        self._assert_exact_tools(lean_mcp.app, self.LEAN_SERVER_TOOLS)
+
+    def test_module_tool_attributes_are_callable(
+        self, lean_server_registry, main_server_module
+    ):
+        """Verify the decorated module attributes are plain callables."""
+        not_callable = [
+            tool_name
+            for tool_name in lean_server_registry.keys()
+            if hasattr(main_server_module, tool_name)
+            and not callable(getattr(main_server_module, tool_name))
+        ]
 
         assert not not_callable, f"Not callable: {not_callable}"
 
@@ -117,15 +182,13 @@ class TestLeanServerSchemaAlignment:
             if not hasattr(main_server_module, tool_name):
                 continue
 
-            tool_obj = getattr(main_server_module, tool_name)
-            if not hasattr(tool_obj, "fn"):
-                continue
+            tool_fn = getattr(main_server_module, tool_name)
 
             # Get schema properties
             schema_props = self._get_schema_properties(tool_info.get("schema", {}))
 
             # Get function parameters
-            func_params = self._get_function_parameters(tool_obj.fn)
+            func_params = self._get_function_parameters(tool_fn)
 
             # Find mismatches
             in_schema_not_func = schema_props - func_params
@@ -157,42 +220,44 @@ class TestLeanServerSchemaAlignment:
             pytest.fail(report)
 
     def test_execute_tool_invocation_pattern(
-        self, lean_server_registry, main_server_module
+        self, lean_server_registry, main_server_module, monkeypatch, tmp_path
     ):
-        """Test that the execute_tool invocation pattern works for all tools."""
-        invocation_errors = []
+        """_dispatch_tool calls the plain module function and wraps its result."""
+        from quality_assurance.lean_server import QualityAssuranceLeanMCP
 
-        for tool_name in lean_server_registry.keys():
-            if not hasattr(main_server_module, tool_name):
-                invocation_errors.append(f"{tool_name}: Not found in server")
-                continue
+        missing = [
+            n for n in lean_server_registry if not hasattr(main_server_module, n)
+        ]
+        assert not missing, f"Not found in server: {missing}"
 
-            tool_obj = getattr(main_server_module, tool_name)
+        tool_name = next(iter(lean_server_registry))
+        calls = []
 
-            # Test the invocation pattern used in lean_server.py
-            try:
-                if hasattr(tool_obj, "fn"):
-                    # This is the correct pattern - should not raise
-                    assert callable(tool_obj.fn)
-                else:
-                    invocation_errors.append(f"{tool_name}: No .fn attribute")
-            except Exception as e:
-                invocation_errors.append(f"{tool_name}: {e}")
+        def fake_tool(**kwargs):
+            calls.append(kwargs)
+            return {"status": "healthy", "marker": "dispatched"}
 
-        assert not invocation_errors, "Invocation errors:\n" + "\n".join(
-            invocation_errors
-        )
+        monkeypatch.setattr(main_server_module, tool_name, fake_tool)
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
+        envelope = lean_mcp._dispatch_tool(tool_name, {"x": 1})
+
+        assert calls == [{"x": 1}]
+        assert envelope == {
+            "tool": tool_name,
+            "status": "success",
+            "result": {"status": "healthy", "marker": "dispatched"},
+        }
 
 
 class TestSchemaAlignmentReport:
     """Generate a detailed alignment report."""
 
-    def test_generate_alignment_report(self, capsys):
+    def test_generate_alignment_report(self, capsys, tmp_path):
         """Generate and print a complete alignment report."""
         from quality_assurance.lean_server import QualityAssuranceLeanMCP
         from quality_assurance import server as main_server
 
-        lean_mcp = QualityAssuranceLeanMCP(working_dir=".")
+        lean_mcp = QualityAssuranceLeanMCP(working_dir=str(tmp_path))
         registry = lean_mcp.tool_registry
 
         print("\n" + "=" * 80)
@@ -210,15 +275,15 @@ class TestSchemaAlignmentReport:
                 all_passed = False
                 continue
 
-            tool_obj = getattr(main_server, tool_name)
+            tool_fn = getattr(main_server, tool_name)
 
-            if not hasattr(tool_obj, "fn"):
+            if not callable(tool_fn):
                 print(f"\n❌ {tool_name}")
-                print("   ERROR: Not a FunctionTool (no .fn attribute)")
+                print("   ERROR: Not callable")
                 all_passed = False
                 continue
 
-            sig = inspect.signature(tool_obj.fn)
+            sig = inspect.signature(tool_fn)
             func_params = {n for n in sig.parameters.keys() if n != "self"}
 
             in_schema_not_func = schema_props - func_params
@@ -286,9 +351,8 @@ class TestAdapterAlignment:
             if not hasattr(main_server, server_func_name):
                 continue
 
-            tool_obj = getattr(main_server, server_func_name)
-            if not hasattr(tool_obj, "fn"):
-                continue
+            # fastmcp 3+/4: the decorated attribute is the plain function
+            assert callable(getattr(main_server, server_func_name))
 
             # Get adapter method params
             adapter_method = getattr(QualityToolExecutionAdapter, adapter_method_name)

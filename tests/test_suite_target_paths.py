@@ -112,7 +112,7 @@ def test_resolve_target_paths_rejects_escape(project):
 def test_handler_default_leaves_config_paths_unset(server, monkeypatch, project):
     captured = _capture_suite_config(server, monkeypatch)
 
-    result = server.quality_execute_comprehensive_suite.fn()
+    result = server.quality_execute_comprehensive_suite()
 
     assert captured["config"].target_paths is None
     assert "error" in result  # from the forced stop, not path validation
@@ -122,7 +122,7 @@ def test_handler_default_leaves_config_paths_unset(server, monkeypatch, project)
 def test_handler_custom_paths_reach_suite_config(server, monkeypatch, project):
     captured = _capture_suite_config(server, monkeypatch)
 
-    server.quality_execute_comprehensive_suite.fn(target_paths=["lib/pkg", "scripts"])
+    server.quality_execute_comprehensive_suite(target_paths=["lib/pkg", "scripts"])
 
     assert captured["config"].target_paths == ["lib/pkg", "scripts"]
 
@@ -130,7 +130,7 @@ def test_handler_custom_paths_reach_suite_config(server, monkeypatch, project):
 def test_handler_nonexistent_path_returns_error(server, monkeypatch, project):
     captured = _capture_suite_config(server, monkeypatch)
 
-    result = server.quality_execute_comprehensive_suite.fn(target_paths=["missing"])
+    result = server.quality_execute_comprehensive_suite(target_paths=["missing"])
 
     assert result["status"] == "error"
     assert "does not exist" in result["error"]
@@ -140,7 +140,7 @@ def test_handler_nonexistent_path_returns_error(server, monkeypatch, project):
 def test_handler_escaping_path_returns_error(server, monkeypatch, project):
     captured = _capture_suite_config(server, monkeypatch)
 
-    result = server.quality_execute_comprehensive_suite.fn(target_paths=["../.."])
+    result = server.quality_execute_comprehensive_suite(target_paths=["../.."])
 
     assert result["status"] == "error"
     assert "escapes the project root" in result["error"]
@@ -164,7 +164,7 @@ def _suite_response(server, monkeypatch, modes, **kwargs):
         "orchestration_service",
         SimpleNamespace(execute_comprehensive_suite=lambda config: suite),
     )
-    return server.quality_execute_comprehensive_suite.fn(**kwargs)
+    return server.quality_execute_comprehensive_suite(**kwargs)
 
 
 def test_handler_warns_naming_tools_that_appended_paths(server, monkeypatch, project):
