@@ -56,7 +56,7 @@ def test_lint_none_params_fall_back_to_documented_defaults(server, monkeypatch):
         SimpleNamespace(execute_lint_assessment=execute_lint_assessment),
     )
 
-    server.quality_execute_lint_assessment.fn(
+    server.quality_execute_lint_assessment(
         target_path=None, fix_mode=None, output_format=None, use_cache=None
     )
 
@@ -82,7 +82,7 @@ def test_apply_fixes_none_flags_fall_back_to_defaults(server, monkeypatch):
     )
     monkeypatch.setattr(server, "container", SimpleNamespace())
 
-    server.quality_apply_automated_fixes.fn(
+    server.quality_apply_automated_fixes(
         fix_types=["imports"], dry_run=None, backup_before_fix=None
     )
 

@@ -89,7 +89,7 @@ def _run(server, monkeypatch, tmp_path, run_results, tools, **kwargs):
     adapter = _FakePixiAdapter(run_results, available_tools=set(run_results))
     monkeypatch.setattr(server, "orchestration_service", object())
     monkeypatch.setattr(server, "container", _FakeContainer(adapter))
-    return server.quality_execute_pixi_aware_assessment.fn(
+    return server.quality_execute_pixi_aware_assessment(
         tools=tools, project_path=str(tmp_path), **kwargs
     )
 
